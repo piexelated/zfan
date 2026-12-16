@@ -164,6 +164,7 @@ class FanHardware:
         self.device = self.hwmon / "device"
         self.coretemp_input = self._find_package_temperature()
         self.readings = SystemReadings()
+        self.thermald = check_thermald()
 
     @staticmethod
     def _find_hwmon():
@@ -492,6 +493,7 @@ class Snapshot:
         self.gpu = readings.gpu()
         self.ec_zones = readings.ec_zones()
         self.supply = readings.supply()
+        self.thermald = hardware.thermald
 
     def effective_fan_mode(self):
         return FOLLOWED_FAN_MODE.get(self.power) if self.fan_mode == FOLLOW else self.fan_mode
@@ -670,8 +672,16 @@ def supply_summary(supply):
     return note(text)
 
 
+def thermald_rows(snapshot):
+    finding = snapshot.thermald
+    if finding is None or finding.health is not Health.WARN:
+        return []
+    return [row("thermald", paint(finding.detail, CAUTION))]
+
+
 def render_main(snapshot, width):
-    return fan_slider(snapshot) + [""] + reading_rows(snapshot) + [""] + fan_rows(snapshot, width)
+    return (fan_slider(snapshot) + [""] + reading_rows(snapshot) + thermald_rows(snapshot) + [""]
+            + fan_rows(snapshot, width))
 
 
 # ─── details view ───────────────────────────────────────────────────────────
@@ -1100,6 +1110,8 @@ TESTED_BOARD = "8DE2"
 TESTED_BIOS = "01.05.01"
 SUPPORTED_PRODUCT = "ZBook"
 MODULES_LOAD_CONF = Path("/etc/modules-load.d/hp-zbook-fan.conf")
+MODULES_LOAD_DIRS = ("/etc/modules-load.d", "/run/modules-load.d", "/usr/local/lib/modules-load.d",
+                     "/usr/lib/modules-load.d", "/lib/modules-load.d")
 UDEV_RULE = Path("/etc/udev/rules.d/70-hp-zbook-fan.rules")
 AFAN_RESTORE_LOG = "AFAN was"
 FROM_PROJECT = "   (in the project directory)"
@@ -1166,12 +1178,27 @@ def check_kernel_build():
     kernel = os.uname().release
     if "installed" in run(["dkms", "status", DKMS_PACKAGE, "-k", kernel]):
         return Finding("kernel", Health.OK, f"DKMS build for {kernel}")
+    module_path = run(["modinfo", "-n", MODULE_NAME])
+    if module_path and "/dkms/" not in module_path:
+        return Finding("kernel", Health.INFO, f"built for {kernel} outside DKMS")
     return Finding("kernel", Health.FAIL, f"no DKMS build for {kernel}",
                    f"sudo dkms autoinstall -k {kernel}   (needs kernel-devel for this kernel)")
 
 
+def module_loads_at_boot():
+    boot_options = read_text("/proc/cmdline").split()
+    if any(option.startswith("modules-load=") and MODULE_NAME in option.split("=", 1)[1].split(",")
+           for option in boot_options):
+        return True
+    for directory in MODULES_LOAD_DIRS:
+        for conf in Path(directory).glob("*.conf"):
+            if MODULE_NAME in read_text(conf).split():
+                return True
+    return False
+
+
 def check_boot_loading():
-    if MODULES_LOAD_CONF.exists():
+    if module_loads_at_boot():
         return Finding("boot", Health.OK, "loads at boot")
     return Finding("boot", Health.WARN, "not loaded automatically at boot", "sudo ./install.sh" + FROM_PROJECT)
 

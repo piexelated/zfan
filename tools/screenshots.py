@@ -106,6 +106,7 @@ def shots(zfan):
     zfan.Snapshot(hardware)
     time.sleep(RATE_SAMPLE_S)
     base = zfan.Snapshot(hardware)
+    base.thermald = None  # the README shows a healthy setup, whatever thermald this laptop runs
     under_load = example_state(zfan, base, "follow", "performance", (4630, 4980, 6240), (6100, 6450, 8400),
                                91, 79, 62, 0, 4.3, gpu_awake=True)
     pinned_quiet = example_state(zfan, base, "quiet", "performance", (3480, 3610, 3700), (3480, 3610, 3700),
