@@ -1103,6 +1103,10 @@ MODULES_LOAD_CONF = Path("/etc/modules-load.d/hp-zbook-fan.conf")
 UDEV_RULE = Path("/etc/udev/rules.d/70-hp-zbook-fan.rules")
 AFAN_RESTORE_LOG = "AFAN was"
 FROM_PROJECT = "   (in the project directory)"
+THERMALD_UNIT = "thermald"
+# First thermald release that passes HP's NotifyPlatform targets to the firmware (IETM.IMOK).
+THERMALD_NOTIFY_PLATFORM_VERSION = (2, 5, 14)
+THERMALD_NOTIFY_PLATFORM_FIX = "intel/thermal_daemon af77c715"
 
 
 class Health(enum.Enum):
@@ -1216,6 +1220,32 @@ def check_profiles():
     return Finding("profiles", Health.OK, f"desktop {desktop} → driver {platform}")
 
 
+def thermald_command_line():
+    pid = run(["systemctl", "show", "--property=MainPID", "--value", THERMALD_UNIT])
+    if pid in ("", "0"):
+        return []
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")[:-1]
+    except OSError:
+        return []
+
+
+def check_thermald():
+    command = thermald_command_line()
+    if not command:
+        return Finding("thermald", Health.INFO, "not running (HP's power tables unused)")
+    if "--adaptive" not in command:
+        return Finding("thermald", Health.INFO, "running without --adaptive (HP's power tables unused)")
+    version = run([command[0], "--version"])
+    release = version_key(version.split("-")[0])
+    if release is None:
+        return Finding("thermald", Health.INFO, f"adaptive, version unknown ({version or 'no answer'})")
+    if release < THERMALD_NOTIFY_PLATFORM_VERSION:
+        return Finding("thermald", Health.WARN, f"{version} never tells the firmware HP's power mode",
+                       f"needs thermald newer than 2.5.13 (fix: {THERMALD_NOTIFY_PLATFORM_FIX})")
+    return Finding("thermald", Health.OK, f"{version} tells the firmware HP's power mode")
+
+
 def check_fans(hwmon):
     if not hwmon:
         return Finding("fans", Health.INFO, "needs the driver")
@@ -1256,6 +1286,7 @@ def diagnose():
         check_permissions(hwmon),
         check_saved_fan_mode(),
         check_profiles(),
+        check_thermald(),
         check_fans(hwmon),
         check_firmware_resets(kernel_log),
         check_update(),
